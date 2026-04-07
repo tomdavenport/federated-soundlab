@@ -74,17 +74,16 @@ const HELP_SECTIONS = [
     title: 'Workflow',
     lines: [
       'Pick a family and preset, shape the sound, preview it, then export a mono WAV.',
-      'The tracker can transpose imported samples, so one strong source note is usually enough.',
-      'Batch export is optional for resampling or variation workflows, not required for normal tracker use.',
+      'The tracker can transpose imported samples, so one well-chosen source note is usually enough.',
+      'The main screen is for the core loop. Batch export, compare, MIDI, and bank tools live under Utilities.',
     ],
   },
   {
-    title: 'Quick Controls',
+    title: 'Main Screen',
     lines: [
-      'TONE changes overall brightness through the filter.',
-      'TRANSIENT sharpens the front edge of the sound.',
-      'BODY changes the sustained weight after the hit.',
-      'TAIL adds extra rendered length after the core sound.',
+      'The waveform is the main monitor. The overlay shows the current rendered envelope against the actual output.',
+      'The right monitor tile can switch between level, spectrum, and envelope views.',
+      'Quick controls are macros. Open the drawers only when you need source, filter, or FX detail.',
     ],
   },
   {
@@ -92,15 +91,22 @@ const HELP_SECTIONS = [
     lines: [
       'Press SPACE to preview the current patch.',
       'Use A W S E D F T G Y H U J K for quick keyboard note audition.',
-      'Loop preview repeats with a sensible gap so short drums do not machine-gun continuously.',
+      'Loop preview repeats with a family-aware gap so short drums do not machine-gun continuously.',
     ],
   },
 ]
 
-const DOCK_DEFAULTS = {
-  batch: false,
-  help: false,
-}
+const BROWSER_SOURCE_OPTIONS = [
+  { id: 'all', label: 'ALL' },
+  { id: 'builtin', label: 'ROM' },
+  { id: 'saved', label: 'USR' },
+]
+
+const MONITOR_OPTIONS = [
+  { id: 'level', label: 'LEVEL' },
+  { id: 'spectrum', label: 'SPEC' },
+  { id: 'envelope', label: 'ENV' },
+]
 
 function noteLabel(note) {
   const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
@@ -271,6 +277,8 @@ function PatchList({ items, selectedId, onSelect, emptyLabel }) {
             <span className="patch-list__stack">
               <span className="patch-list__name">{patch.name}</span>
               <span className="patch-list__meta">
+                {(item.builtIn ? 'ROM' : 'USR')}
+                {' / '}
                 {patch.subtype.toUpperCase()}
                 {patch.tags?.length ? ` / ${patch.tags.slice(0, 2).join(' ')}` : ''}
               </span>
@@ -279,6 +287,27 @@ function PatchList({ items, selectedId, onSelect, emptyLabel }) {
           </button>
         )
       })}
+    </div>
+  )
+}
+
+function MenuModal({ title, meta, onClose, children }) {
+  return (
+    <div className="menu-modal" onClick={onClose}>
+      <div className="menu-modal__backdrop" />
+      <section
+        className="menu-modal__panel"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="menu-modal__header">
+          <span className="menu-modal__title">{title}</span>
+          {meta ? <span className="menu-modal__meta">{meta}</span> : null}
+          <button type="button" className="menu-modal__close" onClick={onClose}>
+            X
+          </button>
+        </header>
+        <div className="menu-modal__body">{children}</div>
+      </section>
     </div>
   )
 }
@@ -311,9 +340,11 @@ function App() {
   const [lastPreviewNote, setLastPreviewNote] = useState(() => (bootRecovery?.rootNote ?? 48))
   const [searchQuery, setSearchQuery] = useState('')
   const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [browserSourceMode, setBrowserSourceMode] = useState('all')
+  const [monitorMode, setMonitorMode] = useState('level')
+  const [overlayPanel, setOverlayPanel] = useState(null)
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false })
   const [compareSlots, setCompareSlots] = useState({ A: null, B: null })
-  const [dockState, setDockState] = useState(DOCK_DEFAULTS)
   const [midiStatus, setMidiStatus] = useState('MIDI OFF')
   const [loopPreview, setLoopPreview] = useState(false)
   const [batchSettings, setBatchSettings] = useState(() => ({
@@ -341,16 +372,26 @@ function App() {
   const familySaved = savedPatches
     .filter((patch) => patch.family === activeFamily)
     .filter((patch) => matchesPatchSearch(patch, searchQuery.trim().toLowerCase(), favoritesOnly))
+  const browserItems = [
+    ...(browserSourceMode !== 'saved'
+      ? familyBuiltIns.map((preset) => ({ ...preset, builtIn: true }))
+      : []),
+    ...(browserSourceMode !== 'builtin'
+      ? familySaved.map((patch) => ({ id: patch.id, patch, builtIn: false }))
+      : []),
+  ]
+  const selectedBrowserId = selectedSavedId ?? selectedBuiltInId
 
   function pushLog(message) {
     setLogEntries((current) => [logLine(message), ...current].slice(0, 6))
   }
 
-  function toggleDock(section) {
-    setDockState((current) => ({
-      ...current,
-      [section]: !current[section],
-    }))
+  function toggleOverlay(panel) {
+    setOverlayPanel((current) => (current === panel ? null : panel))
+  }
+
+  function closeOverlay() {
+    setOverlayPanel(null)
   }
 
   function loopGapMsForPatch(patch) {
@@ -503,6 +544,15 @@ function App() {
       stopPreview: true,
       log: `PATCH LOADED / ${patch.name}`,
     })
+  }
+
+  function loadBrowserItem(item) {
+    if (item.builtIn) {
+      loadBuiltInPreset(item)
+      return
+    }
+
+    loadSavedPatch(item.patch)
   }
 
   function savePatch() {
@@ -855,6 +905,12 @@ function App() {
       target instanceof HTMLSelectElement ||
       (target instanceof HTMLInputElement && target.type !== 'range')
 
+    if (event.key === 'Escape' && overlayPanel) {
+      event.preventDefault()
+      closeOverlay()
+      return
+    }
+
     if (isTextField) {
       return
     }
@@ -959,69 +1015,52 @@ function App() {
       />
 
       <header className="topbar">
-        <div className="topbar__group">
+        <div className="topbar__group topbar__group--menu">
           <span className="topbar__brand">FEDERATED SOUNDLAB</span>
-          <button type="button" className="topbar__button" onClick={createNewPatch}>
-            NEW
-          </button>
-          <button type="button" className="topbar__button" onClick={undo} disabled={!historyState.canUndo}>
-            UNDO
-          </button>
-          <button type="button" className="topbar__button" onClick={redo} disabled={!historyState.canRedo}>
-            REDO
-          </button>
-          <button type="button" className="topbar__button" onClick={mutateCurrent}>
-            MUTATE
-          </button>
-          <button type="button" className="topbar__button" onClick={previewPatch}>
-            PREVIEW
-          </button>
-          <button type="button" className="topbar__button" onClick={savePatch}>
-            SAVE
-          </button>
-          <button type="button" className="topbar__button" onClick={duplicatePatch}>
-            DUP
-          </button>
-          <button type="button" className="topbar__button" onClick={exportCurrentPatch}>
-            EXPORT
-          </button>
+          <span className="topbar__divider" aria-hidden="true" />
           <button
             type="button"
-            className={`topbar__button${loopPreview ? ' topbar__button--active' : ''}`}
-            title={CONTROL_HINTS.loop}
-            onClick={() => setLoopPreview((current) => !current)}
+            className={`topbar__button${overlayPanel === 'patch' ? ' topbar__button--active' : ''}`}
+            onClick={() => toggleOverlay('patch')}
           >
-            LOOP
+            PATCH
           </button>
           <button
             type="button"
-            className={`topbar__button${dockState.batch ? ' topbar__button--active' : ''}`}
-            onClick={() => toggleDock('batch')}
+            className={`topbar__button${overlayPanel === 'edit' ? ' topbar__button--active' : ''}`}
+            onClick={() => toggleOverlay('edit')}
           >
-            BATCH
+            EDIT
           </button>
           <button
             type="button"
-            className={`topbar__button${dockState.help ? ' topbar__button--active' : ''}`}
-            onClick={() => toggleDock('help')}
+            className={`topbar__button${overlayPanel === 'utilities' ? ' topbar__button--active' : ''}`}
+            onClick={() => toggleOverlay('utilities')}
+          >
+            UTILITIES
+          </button>
+          <button
+            type="button"
+            className={`topbar__button${overlayPanel === 'help' ? ' topbar__button--active' : ''}`}
+            onClick={() => toggleOverlay('help')}
           >
             HELP
           </button>
         </div>
 
         <div className="topbar__group topbar__group--status">
+          <LcdReadout label="PATCH" value={currentPatch.name} wide description="Current patch name." />
           <LcdReadout label="FAM" value={FAMILY_LABELS[currentPatch.family]} description="Current sound family." />
           <LcdReadout label="TYPE" value={currentPatch.subtype.toUpperCase()} description="Current preset subtype." />
           <LcdReadout label="NOTE" value={noteLabel(lastPreviewNote)} description={CONTROL_HINTS.note} />
           <LcdReadout label="DUR" value={formatMilliseconds(renderModel.durationMs)} description={CONTROL_HINTS.duration} />
           <LcdReadout label="PEAK" value={formatPercentage(renderModel.peak)} description="Highest sample peak in the rendered export." />
-          <LcdReadout label="LOOP" value={loopPreview ? 'ON' : 'OFF'} description={CONTROL_HINTS.loop} />
         </div>
       </header>
 
       <main className="workspace">
         <aside className="workspace__left">
-          <Panel title="PATCH BANK" meta={`${familySaved.length} SAVED`}>
+          <Panel title="PATCH BANK" meta={`${browserItems.length} VISIBLE`}>
             <div className="browser-toolbar">
               <label className="meta-input browser-toolbar__search">
                 <span className="meta-input__label">SEARCH</span>
@@ -1054,68 +1093,117 @@ function App() {
               ))}
             </div>
 
-            <div className="browser-section">
-              <div className="browser-section__title">BUILT-IN</div>
-              <PatchList
-                items={familyBuiltIns}
-                selectedId={selectedBuiltInId}
-                onSelect={loadBuiltInPreset}
-                emptyLabel="NO BUILT-IN PRESETS"
-              />
+            <div className="browser-source-tabs">
+              {BROWSER_SOURCE_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={`family-tabs__button${browserSourceMode === option.id ? ' family-tabs__button--active' : ''}`}
+                  onClick={() => setBrowserSourceMode(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
 
-            <div className="browser-section">
-              <div className="browser-section__title">SAVED</div>
-              <PatchList
-                items={familySaved}
-                selectedId={selectedSavedId}
-                onSelect={loadSavedPatch}
-                emptyLabel="NO SAVED PATCHES"
-              />
-            </div>
+            <PatchList
+              items={browserItems}
+              selectedId={selectedBrowserId}
+              onSelect={loadBrowserItem}
+              emptyLabel="NO MATCHING PATCHES"
+            />
           </Panel>
         </aside>
 
         <section className="workspace__center">
-          <Panel title="SOUND ENGINE" meta={`${currentPatch.name} / ${patchSourceLabel(patchOrigin)}`}>
+          <Panel title="SOUND ENGINE" meta={`${patchSourceLabel(patchOrigin)} / ${currentPatch.subtype.toUpperCase()}`}>
             <div className="editor">
-              <div className="display-stack">
-                <div className="display-panel">
-                  <svg
-                    className="display-panel__scope"
-                    viewBox="0 0 620 110"
-                    preserveAspectRatio="none"
-                    role="img"
-                    aria-label="Rendered waveform preview"
-                  >
-                    {Array.from({ length: 11 }, (_, index) => (
-                      <line
-                        key={`wv-${index}`}
-                        className="display-panel__gridline"
-                        x1={(index / 10) * 620}
-                        x2={(index / 10) * 620}
-                        y1="0"
-                        y2="110"
-                      />
-                    ))}
-                    {Array.from({ length: 5 }, (_, index) => (
-                      <line
-                        key={`wh-${index}`}
-                        className="display-panel__gridline"
-                        x1="0"
-                        x2="620"
-                        y1={(index / 4) * 110}
-                        y2={(index / 4) * 110}
-                      />
-                    ))}
-                    <path className="display-panel__wave display-panel__wave--glow" d={renderModel.waveformPath} />
-                    <path className="display-panel__wave" d={renderModel.waveformPath} />
-                  </svg>
+              <div className="patch-strip">
+                <label className="meta-input patch-strip__name">
+                  <span className="meta-input__label">NAME</span>
+                  <input
+                    className="meta-input__field"
+                    type="text"
+                    value={currentPatch.name}
+                    onChange={(event) => updatePatch((patch) => { patch.name = event.target.value.toUpperCase() })}
+                  />
+                </label>
+                <SliderRow
+                  label="ROOT NOTE"
+                  description={CONTROL_HINTS.note}
+                  value={currentPatch.rootNote}
+                  min={24}
+                  max={84}
+                  display={noteLabel(currentPatch.rootNote)}
+                  onChange={(value) => updatePatch((patch) => { patch.rootNote = value })}
+                />
+                <SliderRow
+                  label="DURATION"
+                  description={CONTROL_HINTS.duration}
+                  value={currentPatch.durationMs}
+                  min={80}
+                  max={4_000}
+                  step={10}
+                  display={formatMilliseconds(currentPatch.durationMs)}
+                  onChange={(value) => updatePatch((patch) => { patch.durationMs = value })}
+                />
+              </div>
 
-                  <div className="display-panel__bars" title="Level trace over time. This is a compact energy view, not the frequency spectrum.">
-                    <div className="display-panel__bars-label">LEVEL</div>
-                    <div className="display-panel__bars-grid">
-                      {renderModel.meterBars.map((height, index) => (
+              <div className="display-panel display-panel--focus">
+                <svg
+                  className="display-panel__scope"
+                  viewBox="0 0 620 110"
+                  preserveAspectRatio="none"
+                  role="img"
+                  aria-label="Rendered waveform preview"
+                >
+                  {Array.from({ length: 11 }, (_, index) => (
+                    <line
+                      key={`wv-${index}`}
+                      className="display-panel__gridline"
+                      x1={(index / 10) * 620}
+                      x2={(index / 10) * 620}
+                      y1="0"
+                      y2="110"
+                    />
+                  ))}
+                  {Array.from({ length: 5 }, (_, index) => (
+                    <line
+                      key={`wh-${index}`}
+                      className="display-panel__gridline"
+                      x1="0"
+                      x2="620"
+                      y1={(index / 4) * 110}
+                      y2={(index / 4) * 110}
+                    />
+                  ))}
+                  <g className="display-panel__overlay" transform="scale(1, 1.6667)">
+                    <path className="display-panel__envelope" d={renderModel.envelopePath} />
+                  </g>
+                  <path className="display-panel__wave display-panel__wave--glow" d={renderModel.waveformPath} />
+                  <path className="display-panel__wave" d={renderModel.waveformPath} />
+                </svg>
+
+                <div className="monitor-panel">
+                  <div className="monitor-panel__header">
+                    <span className="mini-display__label">MONITOR</span>
+                    <div className="monitor-panel__tabs">
+                      {MONITOR_OPTIONS.map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          className={`monitor-panel__tab${monitorMode === option.id ? ' monitor-panel__tab--active' : ''}`}
+                          onClick={() => setMonitorMode(option.id)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {monitorMode === 'level' ? (
+                    <div className="monitor-panel__bars" title="Level trace over time. This is a compact energy view, not the frequency spectrum.">
+                      {renderModel.meterBars.slice(0, 24).map((height, index) => (
                         <span
                           key={`meter-${index}`}
                           className={`display-panel__bar${index % 8 === 0 ? ' display-panel__bar--accent' : ''}`}
@@ -1123,29 +1211,10 @@ function App() {
                         />
                       ))}
                     </div>
-                  </div>
-                </div>
+                  ) : null}
 
-                <div className="analysis-grid">
-                  <div className="mini-display">
-                    <div className="mini-display__label" title="Envelope overview. Use the editor below to drag the ADSR handles.">
-                      ENV
-                    </div>
-                    <svg
-                      className="mini-display__svg"
-                      viewBox="0 0 620 66"
-                      preserveAspectRatio="none"
-                      role="img"
-                      aria-label="Envelope view"
-                    >
-                      <path className="mini-display__path mini-display__path--glow" d={renderModel.envelopePath} />
-                      <path className="mini-display__path" d={renderModel.envelopePath} />
-                    </svg>
-                  </div>
-
-                  <div className="spectrum-display" title={CONTROL_HINTS.spectrum}>
-                    <div className="mini-display__label">SPECTRUM</div>
-                    <div className="spectrum-display__bars">
+                  {monitorMode === 'spectrum' ? (
+                    <div className="monitor-panel__bars" title={CONTROL_HINTS.spectrum}>
                       {renderModel.spectrumBars.map((value, index) => (
                         <span
                           key={`spec-${index}`}
@@ -1154,40 +1223,34 @@ function App() {
                         />
                       ))}
                     </div>
-                  </div>
-                </div>
+                  ) : null}
 
-                <EnvelopeEditor
-                  patch={currentPatch}
-                  onChange={(changes) =>
-                    updatePatch((patch) => {
-                      Object.assign(patch.envelope, changes)
-                    })
-                  }
-                />
+                  {monitorMode === 'envelope' ? (
+                    <svg
+                      className="monitor-panel__scope"
+                      viewBox="0 0 620 66"
+                      preserveAspectRatio="none"
+                      role="img"
+                      aria-label="Envelope overview"
+                    >
+                      <path className="mini-display__path mini-display__path--glow" d={renderModel.envelopePath} />
+                      <path className="mini-display__path" d={renderModel.envelopePath} />
+                    </svg>
+                  ) : null}
+                </div>
               </div>
 
-              <Panel title="QUICK" meta="PRIMARY CONTROLS" className="inner-panel">
+              <EnvelopeEditor
+                patch={currentPatch}
+                onChange={(changes) =>
+                  updatePatch((patch) => {
+                    Object.assign(patch.envelope, changes)
+                  })
+                }
+              />
+
+              <Panel title="QUICK" meta="MACRO CONTROLS" className="inner-panel">
                 <div className="control-grid">
-                  <SliderRow
-                    label="ROOT NOTE"
-                    description={CONTROL_HINTS.note}
-                    value={currentPatch.rootNote}
-                    min={24}
-                    max={84}
-                    display={noteLabel(currentPatch.rootNote)}
-                    onChange={(value) => updatePatch((patch) => { patch.rootNote = value })}
-                  />
-                  <SliderRow
-                    label="DURATION"
-                    description={CONTROL_HINTS.duration}
-                    value={currentPatch.durationMs}
-                    min={80}
-                    max={4_000}
-                    step={10}
-                    display={formatMilliseconds(currentPatch.durationMs)}
-                    onChange={(value) => updatePatch((patch) => { patch.durationMs = value })}
-                  />
                   <SliderRow
                     label="TONE"
                     description={CONTROL_HINTS.tone}
@@ -1553,18 +1616,8 @@ function App() {
         </section>
 
         <aside className="workspace__right">
-          <Panel title="PATCH" meta="META / MONITOR">
+          <Panel title="PATCH" meta="META">
             <div className="meta-stack">
-              <label className="meta-input">
-                <span className="meta-input__label">NAME</span>
-                <input
-                  className="meta-input__field"
-                  type="text"
-                  value={currentPatch.name}
-                  onChange={(event) => updatePatch((patch) => { patch.name = event.target.value.toUpperCase() })}
-                />
-              </label>
-
               <label className="meta-input">
                 <span className="meta-input__label">TAGS</span>
                 <input
@@ -1583,8 +1636,8 @@ function App() {
                 >
                   {currentPatch.favorite ? 'FAVORITE ON' : 'FAVORITE OFF'}
                 </button>
-                <button type="button" className="action-button" onClick={duplicatePatch}>
-                  DUPLICATE
+                <button type="button" className="action-button" onClick={() => toggleOverlay('patch')}>
+                  PATCH MENU
                 </button>
               </div>
 
@@ -1615,44 +1668,7 @@ function App() {
             </div>
           </Panel>
 
-          <Panel title="OUTPUT" meta="PREVIEW / EXPORT">
-            <div className="action-stack">
-              <button type="button" className="action-button action-button--primary" onClick={() => previewPatch()}>
-                PREVIEW [SPACE]
-              </button>
-              <button type="button" className="action-button" onClick={stopPreview}>
-                STOP
-              </button>
-              <button type="button" className="action-button" onClick={savePatch}>
-                SAVE [CTRL+S]
-              </button>
-              <button
-                type="button"
-                className="action-button"
-                onClick={deleteCurrentPatch}
-                disabled={!selectedSavedId}
-              >
-                DELETE
-              </button>
-              <button type="button" className="action-button" onClick={exportCurrentPatch}>
-                EXPORT [CTRL+E]
-              </button>
-              <button type="button" className="action-button" onClick={mutateCurrent}>
-                MUTATE
-              </button>
-              <button
-                type="button"
-                className={`action-button${loopPreview ? ' action-button--primary' : ''}`}
-                title={CONTROL_HINTS.loop}
-                onClick={() => setLoopPreview((current) => !current)}
-              >
-                LOOP {loopPreview ? 'ON' : 'OFF'}
-              </button>
-              <button type="button" className="action-button" onClick={connectMidi}>
-                MIDI
-              </button>
-            </div>
-
+          <Panel title="SESSION" meta="STATUS">
             <div className="meter-stack">
               <Meter label="PEAK" value={renderModel.peak} description="Highest rendered sample level." />
               <Meter label="RMS" value={Math.min(1, renderModel.rms * 1.6)} description="Average energy over the full render." />
@@ -1667,14 +1683,6 @@ function App() {
               <div className="meta-row">
                 <span className="meta-row__label">CENTROID</span>
                 <span className="meta-row__value" title={CONTROL_HINTS.centroid}>{formatCentroid(renderModel.spectralCentroid)}</span>
-              </div>
-              <div className="meta-row">
-                <span className="meta-row__label">A SLOT</span>
-                <span className="meta-row__value">{compareSlots.A?.name ?? 'EMPTY'}</span>
-              </div>
-              <div className="meta-row">
-                <span className="meta-row__label">B SLOT</span>
-                <span className="meta-row__value">{compareSlots.B?.name ?? 'EMPTY'}</span>
               </div>
               <div className="meta-row">
                 <span className="meta-row__label">KEYS</span>
@@ -1694,8 +1702,118 @@ function App() {
               </div>
             </div>
           </Panel>
+        </aside>
+      </main>
 
-          <Panel title="TOOLS" meta="COMPARE / BANK">
+      <section className="transportbar">
+        <div className="transportbar__group">
+          <button type="button" className="action-button action-button--primary" onClick={() => previewPatch()}>
+            PREVIEW [SPACE]
+          </button>
+          <button type="button" className="action-button" onClick={stopPreview}>
+            STOP
+          </button>
+          <button
+            type="button"
+            className={`action-button${loopPreview ? ' action-button--primary' : ''}`}
+            title={CONTROL_HINTS.loop}
+            onClick={() => setLoopPreview((current) => !current)}
+          >
+            LOOP {loopPreview ? 'ON' : 'OFF'}
+          </button>
+          <button type="button" className="action-button" onClick={savePatch}>
+            SAVE [CTRL+S]
+          </button>
+          <button type="button" className="action-button" onClick={exportCurrentPatch}>
+            EXPORT [CTRL+E]
+          </button>
+        </div>
+
+        <div className="transportbar__group transportbar__group--status">
+          <LcdReadout label="ROOT" value={noteLabel(currentPatch.rootNote)} description={CONTROL_HINTS.note} />
+          <LcdReadout label="DUR" value={formatMilliseconds(renderModel.durationMs)} description={CONTROL_HINTS.duration} />
+          <LcdReadout label="LOOP" value={loopPreview ? 'ON' : 'OFF'} description={CONTROL_HINTS.loop} />
+          <LcdReadout label="MIDI" value={midiStatus} wide description="Current MIDI connection state." />
+        </div>
+      </section>
+
+      {overlayPanel === 'patch' ? (
+        <MenuModal title="PATCH" meta={`${currentPatch.name} / ${patchSourceLabel(patchOrigin)}`} onClose={closeOverlay}>
+          <div className="menu-modal__stack">
+            <div className="toggle-grid">
+              <button type="button" className="action-button action-button--primary" onClick={() => { createNewPatch(); closeOverlay() }}>
+                NEW
+              </button>
+              <button type="button" className="action-button" onClick={() => { savePatch(); closeOverlay() }}>
+                SAVE
+              </button>
+              <button type="button" className="action-button" onClick={() => { duplicatePatch(); closeOverlay() }}>
+                DUPLICATE
+              </button>
+              <button type="button" className="action-button" onClick={() => { exportCurrentPatch(); closeOverlay() }}>
+                EXPORT WAV
+              </button>
+              <button
+                type="button"
+                className="action-button"
+                onClick={() => { deleteCurrentPatch(); closeOverlay() }}
+                disabled={!selectedSavedId}
+              >
+                DELETE
+              </button>
+              <button
+                type="button"
+                className={`action-button${currentPatch.favorite ? ' action-button--primary' : ''}`}
+                onClick={() => {
+                  updatePatch((patch) => { patch.favorite = !patch.favorite })
+                  closeOverlay()
+                }}
+              >
+                {currentPatch.favorite ? 'FAVORITE ON' : 'FAVORITE OFF'}
+              </button>
+              <button type="button" className="action-button" onClick={closeOverlay}>
+                CLOSE
+              </button>
+            </div>
+
+            <div className="meta-row">
+              <span className="meta-row__label">FAMILY</span>
+              <span className="meta-row__value">{FAMILY_LABELS[currentPatch.family]}</span>
+            </div>
+            <div className="meta-row">
+              <span className="meta-row__label">TYPE</span>
+              <span className="meta-row__value">{currentPatch.subtype.toUpperCase()}</span>
+            </div>
+            <div className="meta-row">
+              <span className="meta-row__label">SOURCE</span>
+              <span className="meta-row__value">{patchSourceLabel(patchOrigin)}</span>
+            </div>
+            <div className="meta-row">
+              <span className="meta-row__label">LAST EXPORT</span>
+              <span className="meta-row__value meta-row__value--wrap">{lastExportName}</span>
+            </div>
+          </div>
+        </MenuModal>
+      ) : null}
+
+      {overlayPanel === 'edit' ? (
+        <MenuModal title="EDIT" meta="UNDO / MUTATE / COMPARE" onClose={closeOverlay}>
+          <div className="menu-modal__stack">
+            <div className="toggle-grid">
+              <button type="button" className="action-button" onClick={() => { undo(); closeOverlay() }} disabled={!historyState.canUndo}>
+                UNDO
+              </button>
+              <button type="button" className="action-button" onClick={() => { redo(); closeOverlay() }} disabled={!historyState.canRedo}>
+                REDO
+              </button>
+              <button type="button" className="action-button action-button--primary" onClick={() => { mutateCurrent(); closeOverlay() }}>
+                MUTATE
+              </button>
+              <button type="button" className="action-button" onClick={closeOverlay}>
+                CLOSE
+              </button>
+            </div>
+
             <div className="compare-grid">
               <div className="compare-card">
                 <div className="browser-section__title">SLOT A</div>
@@ -1704,12 +1822,7 @@ function App() {
                   <button type="button" className="action-button" onClick={() => setCompareSlot('A')}>
                     STORE
                   </button>
-                  <button
-                    type="button"
-                    className="action-button"
-                    onClick={() => loadCompareSlot('A')}
-                    disabled={!compareSlots.A}
-                  >
+                  <button type="button" className="action-button" onClick={() => { loadCompareSlot('A'); closeOverlay() }} disabled={!compareSlots.A}>
                     LOAD
                   </button>
                 </div>
@@ -1722,23 +1835,27 @@ function App() {
                   <button type="button" className="action-button" onClick={() => setCompareSlot('B')}>
                     STORE
                   </button>
-                  <button
-                    type="button"
-                    className="action-button"
-                    onClick={() => loadCompareSlot('B')}
-                    disabled={!compareSlots.B}
-                  >
+                  <button type="button" className="action-button" onClick={() => { loadCompareSlot('B'); closeOverlay() }} disabled={!compareSlots.B}>
                     LOAD
                   </button>
                 </div>
               </div>
             </div>
+          </div>
+        </MenuModal>
+      ) : null}
 
+      {overlayPanel === 'utilities' ? (
+        <MenuModal title="UTILITIES" meta="BATCH / MIDI / BANK" onClose={closeOverlay}>
+          <div className="menu-modal__stack">
             <div className="toggle-grid">
-              <button type="button" className="action-button" onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="action-button" onClick={() => { connectMidi(); closeOverlay() }}>
+                CONNECT MIDI
+              </button>
+              <button type="button" className="action-button" onClick={() => { fileInputRef.current?.click(); closeOverlay() }}>
                 IMPORT BANK
               </button>
-              <button type="button" className="action-button" onClick={exportBank}>
+              <button type="button" className="action-button" onClick={() => { exportBank(); closeOverlay() }}>
                 EXPORT BANK
               </button>
               <button
@@ -1747,133 +1864,112 @@ function App() {
                 onClick={() => {
                   clearRecoveryPatch()
                   pushLog('RECOVERY CLEARED')
+                  closeOverlay()
                 }}
               >
                 CLEAR REC
               </button>
+            </div>
+
+            <div className="help-copy">
+              Batch export is optional. The tracker can transpose a single import, so this is mainly for deliberate variation packs or fixed-note resampling.
+            </div>
+
+            <div className="control-grid">
+              <SliderRow
+                label="NOTE FROM"
+                description="Lowest note to render in the batch."
+                value={batchSettings.noteFrom}
+                min={24}
+                max={84}
+                display={noteLabel(batchSettings.noteFrom)}
+                onChange={(value) => setBatchSettings((current) => ({ ...current, noteFrom: value }))}
+              />
+              <SliderRow
+                label="NOTE TO"
+                description="Highest note to render in the batch."
+                value={batchSettings.noteTo}
+                min={24}
+                max={84}
+                display={noteLabel(batchSettings.noteTo)}
+                onChange={(value) => setBatchSettings((current) => ({ ...current, noteTo: value }))}
+              />
+              <SliderRow
+                label="STEP"
+                description="Semitone step between rendered notes."
+                value={batchSettings.step}
+                min={1}
+                max={12}
+                display={`${batchSettings.step} ST`}
+                onChange={(value) => setBatchSettings((current) => ({ ...current, step: value }))}
+              />
+              <SliderRow
+                label="VARIATIONS"
+                description="How many variation renders to make per note."
+                value={batchSettings.variations}
+                min={1}
+                max={8}
+                display={`${batchSettings.variations}X`}
+                onChange={(value) => setBatchSettings((current) => ({ ...current, variations: value }))}
+              />
+            </div>
+
+            <div className="toggle-grid">
               <button
                 type="button"
-                className={`action-button${dockState.help ? ' action-button--primary' : ''}`}
-                onClick={() => toggleDock('help')}
+                className={`action-button${batchSettings.mutate ? ' action-button--primary' : ''}`}
+                onClick={() => setBatchSettings((current) => ({ ...current, mutate: !current.mutate }))}
               >
-                HELP
+                MUTATE {batchSettings.mutate ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                className={`action-button${batchSettings.normalize ? ' action-button--primary' : ''}`}
+                onClick={() => setBatchSettings((current) => ({ ...current, normalize: !current.normalize }))}
+              >
+                NORMALIZE {batchSettings.normalize ? 'ON' : 'OFF'}
               </button>
             </div>
-          </Panel>
-        </aside>
-      </main>
 
-      {dockState.batch || dockState.help ? (
-        <section className="utility-dock">
-          {dockState.batch ? (
-            <Panel title="BATCH EXPORT" meta="OPTIONAL RESAMPLE WORKFLOW">
-              <div className="floating-stack">
-                <div className="help-copy">
-                  Batch export is optional. The tracker can transpose a single import, so this is mainly for deliberate variation packs or fixed-note resampling.
-                </div>
+            <div className="meta-row">
+              <span className="meta-row__label">FILE COUNT</span>
+              <span className="meta-row__value">
+                {(Math.floor(Math.abs(batchSettings.noteTo - batchSettings.noteFrom) / Math.max(1, batchSettings.step)) + 1) *
+                  batchSettings.variations}
+              </span>
+            </div>
 
-                <div className="control-grid">
-                  <SliderRow
-                    label="NOTE FROM"
-                    description="Lowest note to render in the batch."
-                    value={batchSettings.noteFrom}
-                    min={24}
-                    max={84}
-                    display={noteLabel(batchSettings.noteFrom)}
-                    onChange={(value) => setBatchSettings((current) => ({ ...current, noteFrom: value }))}
-                  />
-                  <SliderRow
-                    label="NOTE TO"
-                    description="Highest note to render in the batch."
-                    value={batchSettings.noteTo}
-                    min={24}
-                    max={84}
-                    display={noteLabel(batchSettings.noteTo)}
-                    onChange={(value) => setBatchSettings((current) => ({ ...current, noteTo: value }))}
-                  />
-                  <SliderRow
-                    label="STEP"
-                    description="Semitone step between rendered notes."
-                    value={batchSettings.step}
-                    min={1}
-                    max={12}
-                    display={`${batchSettings.step} ST`}
-                    onChange={(value) => setBatchSettings((current) => ({ ...current, step: value }))}
-                  />
-                  <SliderRow
-                    label="VARIATIONS"
-                    description="How many variation renders to make per note."
-                    value={batchSettings.variations}
-                    min={1}
-                    max={8}
-                    display={`${batchSettings.variations}X`}
-                    onChange={(value) => setBatchSettings((current) => ({ ...current, variations: value }))}
-                  />
-                </div>
+            <button type="button" className="action-button action-button--primary" onClick={exportBatch}>
+              EXPORT BATCH
+            </button>
+          </div>
+        </MenuModal>
+      ) : null}
 
-                <div className="toggle-grid">
-                  <button
-                    type="button"
-                    className={`action-button${batchSettings.mutate ? ' action-button--primary' : ''}`}
-                    onClick={() => setBatchSettings((current) => ({ ...current, mutate: !current.mutate }))}
-                  >
-                    MUTATE {batchSettings.mutate ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`action-button${batchSettings.normalize ? ' action-button--primary' : ''}`}
-                    onClick={() => setBatchSettings((current) => ({ ...current, normalize: !current.normalize }))}
-                  >
-                    NORMALIZE {batchSettings.normalize ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="meta-row">
-                  <span className="meta-row__label">FILE COUNT</span>
-                  <span className="meta-row__value">
-                    {(Math.floor(Math.abs(batchSettings.noteTo - batchSettings.noteFrom) / Math.max(1, batchSettings.step)) + 1) *
-                      batchSettings.variations}
-                  </span>
-                </div>
-
-                <div className="meta-row">
-                  <span className="meta-row__label">TEMPLATE</span>
-                  <span className="meta-row__value meta-row__value--wrap">{currentPatch.output.filenameTemplate}</span>
-                </div>
-
-                <button type="button" className="action-button action-button--primary" onClick={exportBatch}>
-                  EXPORT BATCH
-                </button>
-              </div>
-            </Panel>
-          ) : null}
-
-          {dockState.help ? (
-            <Panel title="HELP" meta="GLOSSARY / SHORTCUTS">
-              <div className="help-grid">
-                {HELP_SECTIONS.map((section) => (
-                  <section key={section.title} className="help-card">
-                    <div className="browser-section__title">{section.title}</div>
-                    {section.lines.map((line) => (
-                      <p key={line} className="help-copy">
-                        {line}
-                      </p>
-                    ))}
-                  </section>
+      {overlayPanel === 'help' ? (
+        <MenuModal title="HELP" meta="WORKFLOW / TERMS" onClose={closeOverlay}>
+          <div className="help-grid">
+            {HELP_SECTIONS.map((section) => (
+              <section key={section.title} className="help-card">
+                <div className="browser-section__title">{section.title}</div>
+                {section.lines.map((line) => (
+                  <p key={line} className="help-copy">
+                    {line}
+                  </p>
                 ))}
+              </section>
+            ))}
 
-                <section className="help-card">
-                  <div className="browser-section__title">Terms</div>
-                  <p className="help-copy"><strong>SPECTRUM:</strong> {CONTROL_HINTS.spectrum}</p>
-                  <p className="help-copy"><strong>CENTROID:</strong> {CONTROL_HINTS.centroid}</p>
-                  <p className="help-copy"><strong>ENV AMT:</strong> {CONTROL_HINTS.envAmount}</p>
-                  <p className="help-copy"><strong>FM RATIO:</strong> {CONTROL_HINTS.fmRatio}</p>
-                  <p className="help-copy"><strong>TRIM:</strong> {CONTROL_HINTS.trim}</p>
-                </section>
-              </div>
-            </Panel>
-          ) : null}
-        </section>
+            <section className="help-card">
+              <div className="browser-section__title">Terms</div>
+              <p className="help-copy"><strong>SPECTRUM:</strong> {CONTROL_HINTS.spectrum}</p>
+              <p className="help-copy"><strong>CENTROID:</strong> {CONTROL_HINTS.centroid}</p>
+              <p className="help-copy"><strong>ENV AMT:</strong> {CONTROL_HINTS.envAmount}</p>
+              <p className="help-copy"><strong>FM RATIO:</strong> {CONTROL_HINTS.fmRatio}</p>
+              <p className="help-copy"><strong>TRIM:</strong> {CONTROL_HINTS.trim}</p>
+            </section>
+          </div>
+        </MenuModal>
       ) : null}
 
       <footer className="statusbar">
