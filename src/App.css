@@ -1,8 +1,11 @@
 .lab-shell {
   position: relative;
+  height: 100vh;
+  height: 100dvh;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--color-bg);
   color: var(--color-text);
   text-shadow: 0 0 4px rgba(255, 170, 0, 0.06);
@@ -41,6 +44,7 @@
   overflow-y: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
+  flex-shrink: 0;
 }
 
 .statusbar {
